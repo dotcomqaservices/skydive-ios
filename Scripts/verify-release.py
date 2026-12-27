@@ -25,7 +25,7 @@ with zipfile.ZipFile(args.artifact) as archive:
         raise SystemExit('Release requires the generic unsigned archive')
     info = plistlib.loads(archive.read(prefix + 'Info.plist'))
     assert info['CFBundleIdentifier'] == 'com.raynan.celluse'
-    assert info['CFBundleDisplayName'] == 'cell-use'
+    assert info['CFBundleDisplayName'] == 'Skydive'
     assert info['BGTaskSchedulerPermittedIdentifiers'] == ['com.raynan.celluse.probe.*']
     executable = archive.read(prefix + info['CFBundleExecutable'])
     assert struct.unpack_from('<II', executable) == (0xFEEDFACF, 0x0100000C), 'Expected arm64 Mach-O'
