@@ -1,6 +1,17 @@
 name: Validate cell-use
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub prerelease after successful validation.
+        required: true
+        type: boolean
+        default: false
+      release_version:
+        description: Release tag version, for example v0.30.0.
+        required: true
+        type: string
+        default: v0.30.0
   push:
     branches: [main]
     paths:
@@ -34,6 +45,8 @@ jobs:
     # Deliberately opt-in because macOS minutes may count against the account.
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Prepare build tools
@@ -44,7 +57,21 @@ jobs:
             sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Validate release tag
+        if: inputs.publish_release
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release version must be a v-prefixed semantic version such as v0.30.0" >&2
+            exit 1
+          fi
       - run: bash Scripts/build-macos.sh
+      - name: Run documented macOS app checks
+        run: |
+          for check in audio live reconnect login diagnostics renderer glass; do
+            bash "Scripts/test-$check.sh"
+          done
       - name: Preserve synthetic OCR fixture on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -59,3 +86,25 @@ jobs:
           name: unsigned-cell-use-demo
           path: .build/cell-use-demo-unsigned.ipa
           if-no-files-found: error
+      - name: Validate IPA and create release metadata
+        if: inputs.publish_release
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          VERSION="$(printf '%s' "$RELEASE_VERSION" | sed 's/^v//')"
+          python3 Scripts/verify-release.py --artifact .build/cell-use-demo-unsigned.ipa --output .build/release-assets --version "$VERSION" --ci-run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          cat > .build/release-assets/RELEASE-NOTES.md <<EOF
+          Unsigned iOS device IPA for Skydive.
+
+          - App version: $VERSION
+          - Source commit: $GITHUB_SHA
+          - Build run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          - Signing: unsigned; signing and provisioning are required before device installation.
+          EOF
+      - name: Publish GitHub prerelease
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          gh release create "$RELEASE_VERSION" .build/cell-use-demo-unsigned.ipa .build/release-assets/SHA256SUMS .build/release-assets/build-info.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Skydive iOS $RELEASE_VERSION (unsigned)" --notes-file .build/release-assets/RELEASE-NOTES.md --prerelease
